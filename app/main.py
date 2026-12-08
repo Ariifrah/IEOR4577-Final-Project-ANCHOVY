@@ -1,5 +1,5 @@
 """
-Simple RAG chatbot web app (stdlib HTTP server, like Lab 4's main.py).
+Simple RAG chatbot web app (stdlib HTTP server, following what we did in Lab 4's main.py).
 
   GET  /         -> chat web page (ALFRED)
   GET  /logo.png -> ALFRED logo
@@ -9,7 +9,7 @@ Simple RAG chatbot web app (stdlib HTTP server, like Lab 4's main.py).
   Projection questions ("$100/month for 10 years...") also return {"projection": {...}},
   which the page draws as a chart in the right panel.
 
-RAG flow (Lecture 2): load PDF -> chunk -> embed -> FAISS index -> retrieve top-k -> LLM answer
+RAG flow: load PDF -> chunk -> embed -> FAISS index -> retrieve top-k -> LLM answer
 Needs env var OPENAI_API_KEY (passed in at `docker run`, never baked into the image).
 """
 import json
