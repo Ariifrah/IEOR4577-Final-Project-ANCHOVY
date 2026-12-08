@@ -68,7 +68,6 @@ resource "google_cloud_run_v2_service" "api" {
   name                = "${var.name_prefix}-api"
   location            = var.region
   ingress             = "INGRESS_TRAFFIC_ALL"
-  deletion_protection = false # lets `terraform destroy` remove it
 
   template {
     service_account = google_service_account.vm.email
