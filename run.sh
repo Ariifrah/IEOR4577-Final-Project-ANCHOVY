@@ -103,7 +103,7 @@ deploy() {
 
   say "6/6 Checking the app answers"
   for _ in $(seq 1 18); do
-    if curl -fsS --max-time 30 "${APP_URL}/healthz" >/dev/null 2>&1; then
+    if curl -fsS --max-time 30 "${APP_URL}/" >/dev/null 2>&1; then
       printf "\n\033[1;32mYour app is live:  %s\033[0m\n" "$APP_URL"
       echo "Test from Terminal:"
       echo "  curl -sS -X POST ${APP_URL}/predict -H 'Content-Type: application/json' -d '{\"text\":\"What is dollar cost averaging?\"}'"
