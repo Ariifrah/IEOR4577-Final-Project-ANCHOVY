@@ -1,11 +1,13 @@
 """
-Simple RAG chatbot web app.
+Simple RAG chatbot web app (stdlib HTTP server, like Lab 4's main.py).
 
   GET  /         -> chat web page (ALFRED)
   GET  /logo.png -> ALFRED logo
   GET  /healthz  -> {"status": "ok"}
   POST /chat     -> {"question": "...", "history": [...]}  ->  {"answer": "..."}
   POST /predict  -> {"text": "..."}  ->  {"answer": "..."}   (same as Lab 4's curl test)
+  Projection questions ("$100/month for 10 years...") also return {"projection": {...}},
+  which the page draws as a chart in the right panel.
 
 RAG flow (Lecture 2): load PDF -> chunk -> embed -> FAISS index -> retrieve top-k -> LLM answer
 Needs env var OPENAI_API_KEY (passed in at `docker run`, never baked into the image).
@@ -74,6 +76,105 @@ def ask(question, history):
     return reply.choices[0].message.content
 
 
+# ---- 6. investment projections (shown as a chart in the right panel) ----
+# Portfolio mixes come from the guide in data.pdf ("Hypothetical Portfolio Models Based on
+# Risk Tolerance", Charles Schwab). Asset-class returns are ASSUMPTIONS: stocks ~10%/yr
+# (the PDF's long-term historical figure), bonds ~4%, cash ~2%. Change them here if you like.
+ASSET_RETURNS = {"stocks": 0.10, "bonds": 0.04, "cash": 0.02}
+PORTFOLIOS = {
+    "conservative": {"stocks": 0.50, "bonds": 0.30, "cash": 0.20},
+    "moderate":     {"stocks": 0.60, "bonds": 0.30, "cash": 0.10},
+    "aggressive":   {"stocks": 0.80, "bonds": 0.15, "cash": 0.05},
+}
+PROJECTION_WORDS = ("grow", "projection", "project", "invest", "per month", "monthly",
+                    "a month", "/month", "retire", "save", "worth", "end up", "after")
+
+EXTRACT_PROMPT = (
+    "Decide if the user is asking for a projection of how much money an investment could grow to "
+    "over time. Reply ONLY with JSON: "
+    '{"is_projection": true/false, "monthly": number or null, "initial": number or null, '
+    '"years": number or null, "risk": "conservative" | "moderate" | "aggressive" | null}. '
+    "monthly = amount added each month, initial = one-time starting amount. "
+    "Map words to risk: 'comfortable taking risks', 'high risk', 'aggressive' -> aggressive; "
+    "'some risk', 'balanced', 'medium' -> moderate; 'safe', 'low risk', 'careful' -> conservative."
+)
+
+
+def annual_return(risk):
+    return sum(w * ASSET_RETURNS[a] for a, w in PORTFOLIOS[risk].items())
+
+
+def grow(monthly, initial, years, rate):
+    """Balance at the end of each year, compounding monthly, deposits at month end."""
+    balance, out = initial, [round(initial, 2)]
+    for _ in range(years):
+        for _ in range(12):
+            balance = balance * (1 + rate / 12) + monthly
+        out.append(round(balance, 2))
+    return out
+
+
+def extract_projection(question):
+    """Ask the LLM to pull the numbers out of the question. Returns a dict or None."""
+    q = question.lower()
+    if not any(ch.isdigit() for ch in q) or not any(w in q for w in PROJECTION_WORDS):
+        return None  # cheap filter: skip the extra LLM call for ordinary questions
+    reply = client.chat.completions.create(
+        model=LLM_MODEL, temperature=0, response_format={"type": "json_object"},
+        messages=[{"role": "system", "content": EXTRACT_PROMPT},
+                  {"role": "user", "content": question}])
+    try:
+        p = json.loads(reply.choices[0].message.content)
+    except (ValueError, TypeError):
+        return None
+    if not p.get("is_projection"):
+        return None
+    return p
+
+
+def build_projection(p):
+    monthly = max(0.0, min(float(p.get("monthly") or 0), 1_000_000))
+    initial = max(0.0, min(float(p.get("initial") or 0), 100_000_000))
+    if monthly == 0 and initial == 0:
+        return None, ("Happy to project that! How much would you like to invest per month "
+                      "(or as a one-time amount), and for how many years?")
+    years = int(max(1, min(float(p.get("years") or 10), 50)))
+    risk = p.get("risk") if p.get("risk") in PORTFOLIOS else "moderate"
+
+    series = {r: grow(monthly, initial, years, annual_return(r)) for r in PORTFOLIOS}
+    contributed = [round(initial + monthly * 12 * y, 2) for y in range(years + 1)]
+    final, paid = series[risk][-1], contributed[-1]
+    mix = PORTFOLIOS[risk]
+
+    answer = (
+        f"If you invest ${monthly:,.0f} per month"
+        + (f" plus ${initial:,.0f} up front" if initial else "")
+        + f" for {years} years in {'an' if risk[0] in 'aeiou' else 'a'} {risk} mix "
+        f"({mix['stocks']:.0%} stocks, {mix['bonds']:.0%} bonds, {mix['cash']:.0%} cash), "
+        f"you'd put in ${paid:,.0f} and could end up with about ${final:,.0f}, "
+        f"assuming an average return of {annual_return(risk):.1%} a year. "
+        "The chart compares all three risk levels.\n\n"
+        "Returns are never guaranteed: markets go up and down, and a riskier mix "
+        "can lose more in bad years. This is an estimate, not financial advice."
+    )
+    projection = {
+        "years": list(range(years + 1)), "risk": risk, "monthly": monthly, "initial": initial,
+        "series": series, "contributed": contributed,
+        "rates": {r: round(annual_return(r), 4) for r in PORTFOLIOS},
+        "final": final, "paid": paid,
+    }
+    return projection, answer
+
+
+def respond(question, history):
+    """Projection questions -> numbers + chart. Everything else -> normal RAG answer."""
+    p = extract_projection(question)
+    if p:
+        projection, answer = build_projection(p)
+        return {"answer": answer, "projection": projection}
+    return {"answer": ask(question, history)}
+
+
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>ALFRED - Plan your future today</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -121,9 +222,23 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
                   color:#fff;font-size:20px;cursor:pointer;flex-shrink:0;line-height:1}
  .composer button:disabled{background:#b8c9f3;cursor:default}
 
- /* right: green panel (add your own content here) */
+ /* right: green panel with the projection chart */
  .panel{background:var(--green);border-radius:40px;box-shadow:0 2px 6px rgba(0,0,0,.25);
-        padding:28px}
+        padding:28px;display:flex;flex-direction:column;min-height:0}
+ .panel h2{margin:0 0 4px;font-size:22px;font-weight:500;color:#2f4a3c}
+ .panel .sub{margin:0 0 16px;font-size:15px;color:#4d6a5b}
+ .empty{flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;
+        text-align:center;color:#4d6a5b;gap:14px}
+ .empty p{margin:0;font-size:17px;max-width:440px}
+ .chip{background:#fff;border:none;border-radius:18px;padding:10px 16px;font:inherit;font-size:15px;
+       color:#2f4a3c;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.15);max-width:480px}
+ .chip:hover{background:#f2faf5}
+ .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px}
+ .stat{background:#fff;border-radius:16px;padding:10px 14px}
+ .stat .k{font-size:13px;color:#6b7f74}.stat .v{font-size:22px;font-weight:700;color:#2f4a3c}
+ .chartbox{flex:1;background:#fff;border-radius:24px;padding:14px;position:relative;min-height:240px}
+ .note{margin:10px 0 0;font-size:12px;color:#4d6a5b}
+ #result{display:none;flex:1;flex-direction:column;min-height:0}
 
  /* phones / narrow screens: stack the panels */
  @media (max-width:800px){
@@ -154,24 +269,81 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
   </section>
 
   <section class="panel">
-    <!-- Right panel: empty for now. Put your own content here. -->
+    <h2>Your investment projection</h2>
+    <p class="sub" id="sub">See how your money could grow over time.</p>
+
+    <div class="empty" id="empty">
+      <p>Ask ALFRED a &ldquo;what if&rdquo; question with an amount, a time period and how much risk
+         you're comfortable with. Try:</p>
+      <button class="chip" data-q="I can invest $100 per month, and I am comfortable taking risks. Show me how much my investment could grow over a 10-year period.">
+        I can invest $100 per month and I'm comfortable taking risks. How much could it grow in 10 years?</button>
+      <button class="chip" data-q="I have $5,000 to start and can add $200 a month. I prefer low risk. What could I have after 20 years?">
+        $5,000 to start + $200/month, low risk, 20 years?</button>
+    </div>
+
+    <div id="result">
+      <div class="stats">
+        <div class="stat"><div class="k">You put in</div><div class="v" id="paid"></div></div>
+        <div class="stat"><div class="k">Could grow to</div><div class="v" id="final"></div></div>
+        <div class="stat"><div class="k">Growth</div><div class="v" id="gain"></div></div>
+      </div>
+      <div class="chartbox"><canvas id="chart"></canvas></div>
+      <p class="note">Estimate only, using assumed average yearly returns (stocks 10%, bonds 4%, cash 2%)
+         and the risk mixes from ALFRED's investing guides. Real returns vary year to year and are not
+         guaranteed. Not financial advice.</p>
+    </div>
   </section>
 </main>
 
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
 <script>
 const log=document.getElementById('log'),q=document.getElementById('q'),
       send=document.getElementById('send');let history=[];
 function add(cls,text){const d=document.createElement('div');d.className='msg '+cls;
  d.textContent=text;log.appendChild(d);log.scrollTop=log.scrollHeight;return d;}
-document.getElementById('f').onsubmit=async e=>{e.preventDefault();const question=q.value.trim();
- if(!question)return;q.value='';add('u',question);const s=add('b typing','ALFRED is typing...');
+
+// ---- projection chart (right panel) ----
+let chart=null;
+const money=v=>'$'+Math.round(v).toLocaleString('en-US');
+const COLORS={aggressive:'#5b8def',moderate:'#2e9e6a',conservative:'#e0a33a'};
+const cap=s=>s[0].toUpperCase()+s.slice(1);
+function showProjection(p){
+ document.getElementById('empty').style.display='none';
+ document.getElementById('result').style.display='flex';
+ document.getElementById('sub').textContent=money(p.monthly)+'/month'
+   +(p.initial?' + '+money(p.initial)+' to start':'')+' for '+(p.years.length-1)+' years · '+cap(p.risk)+' mix';
+ document.getElementById('paid').textContent=money(p.paid);
+ document.getElementById('final').textContent=money(p.final);
+ document.getElementById('gain').textContent='+'+money(p.final-p.paid);
+ const sets=['aggressive','moderate','conservative'].map(r=>({
+   label:cap(r)+' ('+(p.rates[r]*100).toFixed(1)+'%/yr)'+(r===p.risk?' ← you':''),
+   data:p.series[r],borderColor:COLORS[r],backgroundColor:COLORS[r],
+   borderWidth:r===p.risk?4:2,borderDash:r===p.risk?[]:[6,4],pointRadius:r===p.risk?3:0,tension:.25}));
+ sets.push({label:'Money you put in',data:p.contributed,borderColor:'#9e9e9e',
+   backgroundColor:'rgba(158,158,158,.15)',fill:true,borderWidth:2,pointRadius:0});
+ if(chart)chart.destroy();
+ if(!window.Chart){document.querySelector('.chartbox').textContent='Chart library could not load.';return;}
+ chart=new Chart(document.getElementById('chart'),{type:'line',
+   data:{labels:p.years.map(y=>'Year '+y),datasets:sets},
+   options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
+     plugins:{legend:{position:'bottom',labels:{font:{family:'Roboto'}}},
+       tooltip:{callbacks:{label:c=>c.dataset.label.replace(' ← you','')+': '+money(c.parsed.y)}}},
+     scales:{y:{ticks:{callback:v=>money(v)}},x:{grid:{display:false}}}}});
+}
+
+async function sendQuestion(question){
+ if(!question)return;add('u',question);const s=add('b typing','ALFRED is typing...');
  send.disabled=true;
  try{const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify({question,history})});const j=await r.json();
    s.className='msg b';s.textContent=j.answer||j.error;
+   if(j.projection)showProjection(j.projection);
    history.push({role:'user',content:question},{role:'assistant',content:j.answer||''});
  }catch(err){s.className='msg b';s.textContent='Error: '+err;}
- send.disabled=false;q.focus();log.scrollTop=log.scrollHeight;};
+ send.disabled=false;q.focus();log.scrollTop=log.scrollHeight;}
+
+document.getElementById('f').onsubmit=e=>{e.preventDefault();const v=q.value.trim();q.value='';sendQuestion(v);};
+document.querySelectorAll('.chip').forEach(b=>b.onclick=()=>sendQuestion(b.dataset.q));
 </script></body></html>"""
 
 # ALFRED logo: app/logo.png (next to this file) - served at /logo.png
@@ -212,7 +384,7 @@ class Handler(BaseHTTPRequestHandler):
             question = str(body.get("question") or body.get("text") or "").strip()
             if not question:
                 return self._send(400, {"error": "question is required"})
-            self._send(200, {"answer": ask(question, body.get("history", []))})
+            self._send(200, respond(question, body.get("history", [])))
         except Exception as e:  # keep the server alive on bad requests / API errors
             self._send(500, {"error": str(e)})
 
