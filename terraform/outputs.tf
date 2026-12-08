@@ -14,7 +14,7 @@ output "app_url" {
 }
 
 output "health_url" {
-  value = "${google_cloud_run_v2_service.api.uri}/healthz"
+  value = "${google_cloud_run_v2_service.api.uri}/"  # /healthz is reserved by Cloud Run
 }
 
 output "predict_curl" {

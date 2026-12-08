@@ -1,7 +1,8 @@
 """
-Simple RAG chatbot web app (stdlib HTTP server, like Lab 4's main.py).
+Simple RAG chatbot web app.
 
-  GET  /         -> chat web page
+  GET  /         -> chat web page (ALFRED)
+  GET  /logo.png -> ALFRED logo
   GET  /healthz  -> {"status": "ok"}
   POST /chat     -> {"question": "...", "history": [...]}  ->  {"answer": "..."}
   POST /predict  -> {"text": "..."}  ->  {"answer": "..."}   (same as Lab 4's curl test)
@@ -73,32 +74,110 @@ def ask(question, history):
     return reply.choices[0].message.content
 
 
-PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>PDF Chatbot</title>
+PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>ALFRED - Plan your future today</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
- body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px}
- #log{border:1px solid #ddd;border-radius:8px;height:60vh;overflow-y:auto;padding:12px}
- .u{text-align:right;margin:8px 0}.b{margin:8px 0;white-space:pre-wrap}
- .u span{background:#2563eb;color:#fff;padding:8px 12px;border-radius:12px;display:inline-block}
- .b span{background:#f1f1f1;padding:8px 12px;border-radius:12px;display:inline-block}
- form{display:flex;gap:8px;margin-top:12px}input{flex:1;padding:10px;font-size:16px}
- button{padding:10px 16px;font-size:16px}
+ :root{--green:#c3e2d0;--blue:#5b8def;--grey:#9e9e9e;--text:#555;--bg:#f7f8fa}
+ *{box-sizing:border-box}
+ html,body{margin:0;height:100%}
+ body{font-family:'Roboto',system-ui,sans-serif;background:var(--bg);color:var(--text);
+      display:flex;flex-direction:column;padding:16px 24px 24px}
+
+ /* ---- header: logo + title + subtitle ---- */
+ header{position:relative;text-align:center;padding:4px 0 28px}
+ .logo{position:absolute;left:0;top:0;width:76px;height:76px;background:#fff;
+       border:1px solid #777;border-radius:12px;padding:6px}
+ .logo img{width:100%;height:100%;object-fit:contain}
+ h1{margin:6px 0 0;font-size:40px;font-weight:700;color:var(--text);letter-spacing:.5px}
+ .tagline{margin:22px 0 0;font-size:26px;font-weight:400}
+
+ /* ---- two panels ---- */
+ main{flex:1;display:grid;grid-template-columns:minmax(320px,420px) 1fr;gap:16px;min-height:0}
+
+ /* left: phone-style chat */
+ .phone{background:var(--green);border-radius:40px;padding:12px;
+        box-shadow:0 2px 6px rgba(0,0,0,.25);display:flex;min-height:420px}
+ .screen{flex:1;background:#fff;border-radius:30px;display:flex;flex-direction:column;
+         overflow:hidden;min-height:0}
+ #log{flex:1;overflow-y:auto;padding:28px 18px 12px;display:flex;flex-direction:column;gap:14px}
+ .msg{max-width:80%;padding:9px 14px;border-radius:6px;color:#fff;font-size:18px;
+      line-height:1.35;white-space:pre-wrap;word-wrap:break-word}
+ .u{align-self:flex-end;background:var(--blue)}
+ .b{align-self:flex-start;background:var(--grey)}
+ .typing{opacity:.7;font-style:italic}
+
+ /* iPhone-style keyboard / composer */
+ .composer{background:#fff;border-radius:30px;box-shadow:0 -1px 6px rgba(0,0,0,.25);
+           padding:16px 14px 20px;display:flex;gap:10px;align-items:center}
+ .composer input{flex:1;border:1px solid #d0d0d0;border-radius:22px;padding:11px 16px;
+                 font:inherit;font-size:17px;color:#222;outline:none;background:#f9f9f9}
+ .composer input:focus{border-color:var(--blue);background:#fff}
+ .composer button{width:40px;height:40px;border:none;border-radius:50%;background:var(--blue);
+                  color:#fff;font-size:20px;cursor:pointer;flex-shrink:0;line-height:1}
+ .composer button:disabled{background:#b8c9f3;cursor:default}
+
+ /* right: green panel (add your own content here) */
+ .panel{background:var(--green);border-radius:40px;box-shadow:0 2px 6px rgba(0,0,0,.25);
+        padding:28px}
+
+ /* phones / narrow screens: stack the panels */
+ @media (max-width:800px){
+   body{padding:12px}
+   .logo{width:56px;height:56px}
+   h1{font-size:32px}.tagline{font-size:20px;margin-top:14px}
+   main{grid-template-columns:1fr}
+   .phone{height:75vh}
+   .panel{min-height:200px}
+ }
 </style></head><body>
-<h2>Ask my PDF</h2><div id="log"></div>
-<form id="f"><input id="q" placeholder="Ask a question..." autocomplete="off"><button>Send</button></form>
+
+<header>
+  <div class="logo"><img src="/logo.png" alt="ALFRED logo"></div>
+  <h1>ALFRED</h1>
+  <p class="tagline">Plan your future today</p>
+</header>
+
+<main>
+  <section class="phone">
+    <div class="screen">
+      <div id="log"></div>
+      <form class="composer" id="f">
+        <input id="q" placeholder="Message ALFRED" autocomplete="off">
+        <button id="send" aria-label="Send">&#8593;</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="panel">
+    <!-- Right panel: empty for now. Put your own content here. -->
+  </section>
+</main>
+
 <script>
-const log=document.getElementById('log'),q=document.getElementById('q');let history=[];
-function add(cls,text){const d=document.createElement('div');d.className=cls;
- const s=document.createElement('span');s.textContent=text;d.appendChild(s);log.appendChild(d);
- log.scrollTop=log.scrollHeight;return s;}
+const log=document.getElementById('log'),q=document.getElementById('q'),
+      send=document.getElementById('send');let history=[];
+function add(cls,text){const d=document.createElement('div');d.className='msg '+cls;
+ d.textContent=text;log.appendChild(d);log.scrollTop=log.scrollHeight;return d;}
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();const question=q.value.trim();
- if(!question)return;q.value='';add('u',question);const s=add('b','...');
+ if(!question)return;q.value='';add('u',question);const s=add('b typing','ALFRED is typing...');
+ send.disabled=true;
  try{const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify({question,history})});const j=await r.json();
-   s.textContent=j.answer||j.error;
+   s.className='msg b';s.textContent=j.answer||j.error;
    history.push({role:'user',content:question},{role:'assistant',content:j.answer||''});
- }catch(err){s.textContent='Error: '+err;}};
+ }catch(err){s.className='msg b';s.textContent='Error: '+err;}
+ send.disabled=false;q.focus();log.scrollTop=log.scrollHeight;};
 </script></body></html>"""
+
+# ALFRED logo: app/logo.png (next to this file) - served at /logo.png
+LOGO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
+with open(LOGO_PATH, "rb") as f:
+    LOGO_PNG = f.read()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -115,6 +194,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"status": "ok"})
         elif self.path == "/":
             self._send(200, PAGE, "text/html; charset=utf-8")
+        elif self.path == "/logo.png":
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(LOGO_PNG)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(LOGO_PNG)
         else:
             self._send(404, {"error": "not found"})
 
