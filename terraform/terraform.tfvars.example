@@ -1,0 +1,8 @@
+project_id = "YOUR_GCP_PROJECT_ID"
+region     = "us-central1"
+
+# Optional overrides:
+# name_prefix = "rag-bot"
+# image_tag   = "v1"
+
+# The OpenAI key is NOT set here. run.sh stores it in Secret Manager with gcloud.
